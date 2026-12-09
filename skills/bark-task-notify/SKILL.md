@@ -1,6 +1,6 @@
 ---
 name: bark-task-notify
-description: 管理 Codex 每轮回复结束和异步问题卡片出现时的 Bark 推送，支持安装、状态检查、停用及排查。使用执行主机名和真实聊天名称，不用于 Codex 用量或额度提醒。
+description: 管理 Codex 每轮回复结束和异步问题卡片出现时的 Bark 推送，支持配置或更换 Device Token、安装、状态检查、停用及排查。使用执行主机名和真实聊天名称，不用于 Codex 用量或额度提醒。
 ---
 
 # Bark 任务通知
@@ -31,7 +31,7 @@ python3 <skill>/scripts/manage.py test --config <config.toml> --runtime <runtime
 
 用户要求启用自动 Bark 通知时，可在已授权范围内完成安装和验证。`test` 会真实推送：只对用户授权测试、且已确认结束的事件使用它；不要编造事件 ID。先检查状态，避免重复测试已处理事件。
 
-密钥通过已有私有文件提供，配置仅保存文件路径。密钥文件须为当前用户所有的普通文件、无符号链接或硬链接；POSIX 权限为 `0600`，Windows DACL 仅允许当前用户访问，可继承私有父目录的等效权限。Windows 拒绝空 DACL、其他主体的允许 ACE、重解析路径、UNC、设备路径及备用数据流。内容为无换行的 UTF-8 密钥。不要在聊天、命令参数或日志中输出密钥。没有可用文件时，让用户在本机私下配置，避免要求把密钥粘贴到聊天。
+密钥通过已有私有文件提供，配置仅保存文件路径。密钥文件须为当前用户所有的普通文件、无符号链接或硬链接；POSIX 权限为 `0600`，Windows DACL 仅允许当前用户访问，可继承私有父目录的等效权限。Windows 拒绝空 DACL、其他主体的允许 ACE、重解析路径、UNC、设备路径及备用数据流。内容为无换行的 UTF-8 密钥。不要在聊天、命令参数或日志中输出密钥。没有可用文件时，使用下方配置入口让用户在本机隐藏输入，避免要求把密钥粘贴到聊天。
 
 启用后检查状态和原回调保留情况。已运行的聊天可能仍使用此前加载的配置；用用户授权的新一轮聊天验证实际回调。不要为了加载配置自行重启桌面应用。
 
@@ -50,6 +50,34 @@ python3 <skill>/scripts/manage.py test --config <config.toml> --runtime <runtime
 停用会先关闭发送，再恢复本功能拥有的配置项。若配置被其他工具修改，保留它并报告冲突。状态、日志仅检查事件 ID、时间和固定结果码，不采集原始回调、回复正文或标题。
 
 交付时区分代码测试、真实结束回调、Bark API 接收与手机显示四种证据，并明确实际验证过的 Codex / Work 执行路径。
+
+## 配置或更换 Device Token
+
+用户说“配置 Bark Token”“更换设备 Token”或“修改通知接收设备”时，使用此入口。Device Token 指 Bark 地址末尾的 `device_key`，只输入 Token 本身。
+
+让用户在自己操作的本机终端运行展开绝对路径后的命令；不要在工具终端里等待真实 Token，也不要通过聊天、异步问题卡片、命令参数、环境变量或管道收集它。原生 Skill 设置页没有已确认可用的自定义 Token 输入框，此入口是终端命令。
+
+已安装时配置或更换：
+
+```text
+python3 <skill>/scripts/manage.py configure-token --config <config.toml> --runtime <runtime>
+```
+
+未安装时首次配置，选择一个私有文件路径（建议 `~/.config/bark-task-notify/device-token`），同样展开为绝对路径：
+
+```text
+python3 <skill>/scripts/manage.py configure-token --config <config.toml> --runtime <runtime> --key-file <private-key-file>
+```
+
+Windows 使用 `python` 运行相同命令，首次配置的 Token 文件建议放在 `%LOCALAPPDATA%\bark-task-notify-secrets\device-token`，目录和文件通过现有 Win32 私有权限工具创建。
+
+首次配置后，用同一路径作为 `enable --key-file` 的参数启用通知。Token 文件不能放在尚未安装的 `<runtime>` 内（报 `key_file_in_runtime`），以免提前创建运行目录导致安装冲突。`configure-token` 不会安装或启用通知。已安装时自动沿用当前文件路径；传入不同的 `--key-file` 会报 `key_file_conflict`，不切换路径。
+
+- 输入隐藏，须输入两次确认；拒绝空值、空白或控制字符、完整 URL，以及超过 512 字节的值。没有可安全隐藏输入的交互终端时，报 `interactive_terminal_required`，不会退回明文输入。
+- 成功返回 `token_configured` 或 `token_updated` 和文件路径，不回显 Token。取消、输入不一致或无效值不会改动原文件；保存时检查路径及文件权限，若输入期间文件或配置发生变化则停止并报告冲突。
+- `token_save_uncertain` 表示文件已经替换，但目录同步失败；新 Token 可能已生效，不要宣称旧值仍在。
+- 保存使用现有管理锁与发送锁保护替换；POSIX 权限保持 `0600`，Windows 使用现有私有 DACL 和元数据替换流程。不读取或备份旧 Token；完成通知和提问通知后续发送共用新 Token，无需重启。更换时已经开始的发送可能仍使用旧 Token。
+- 此命令只验证本地格式和保存结果，不验证 Bark 是否接受 Token，不自动发送测试通知。需要真实推送测试时，沿用上方 `test` 的授权和已结束事件要求。
 
 ## 等待回复提醒
 

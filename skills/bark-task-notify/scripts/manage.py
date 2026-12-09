@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enable, disable, inspect or explicitly test the private completion notifier.
+"""Configure a Device Token, enable, disable, inspect or test the notifier.
 
 Only an existing first-line JSON-compatible notify array is supported. Config
 changes preserve unrelated bytes and recheck file identity before replacement.
@@ -134,6 +134,132 @@ def key_reference(path):
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or
             stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 512):
         fail("unsafe_key_file")
+
+
+def token_target(config, runtime, key_file):
+    no_links(runtime)
+    if os.path.lexists(runtime):
+        from notify import RuntimeErrorCode, settings
+        manifest = installed(runtime, config)
+        if not code_intact(runtime, manifest):
+            fail("install_mismatch")
+        try:
+            value = settings(runtime)
+        except RuntimeErrorCode:
+            fail("invalid_config")
+        if value["host_id"] != manifest["host_id"]:
+            fail("install_mismatch")
+        if key_file is not None and key_file != value["key_file"]:
+            fail("key_file_conflict")
+        return value["key_file"], manifest["host_id"]
+    if key_file is None:
+        fail("key_file_required")
+    if not os.path.isabs(key_file) or "\0" in key_file:
+        fail("key_file_required")
+    if os.path.commonpath((runtime, key_file)) == runtime:
+        fail("key_file_in_runtime")
+    return key_file, None
+
+
+def token_identity(path):
+    # Inspect metadata only; never read or back up the previous Token.
+    no_links(path)
+    if os.name == "nt":
+        try:
+            handle, info = native.open_handle(path, private=True)
+        except FileNotFoundError:
+            return None
+        native.CloseHandle(handle)
+        if info.st_size > 512:
+            fail("unsafe_key_file")
+        return info
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or
+            stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 512):
+        fail("unsafe_key_file")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+
+
+def prompt_token():
+    import getpass
+    import warnings
+    if not sys.stdin.isatty():
+        fail("interactive_terminal_required")
+    try:
+        # getpass may otherwise fall back to echoed stdin when no secure TTY exists.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            token = getpass.getpass("Bark Device Token（输入隐藏）: ")
+            data = token.encode("utf-8")
+            if (not data or len(data) > 512 or "://" in token or
+                    any(char.isspace() or not char.isprintable() for char in token)):
+                fail("token_invalid")
+            if token != getpass.getpass("再次输入 Device Token: "):
+                fail("token_mismatch")
+            return data
+    except getpass.GetPassWarning:
+        fail("interactive_terminal_required")
+    except (KeyboardInterrupt, EOFError):
+        fail("input_cancelled")
+
+
+def configure_token(config, runtime, key_file=None):
+    no_links(config)
+    target, host_id = token_target(config, runtime, key_file)
+    before = token_identity(target)
+    data = prompt_token()
+    # Input can take arbitrarily long. Only lock while committing the new Token.
+    deadline = time.monotonic() + LOCK_BUDGET
+    lock = lock_file(config + ".bark-task-notify.lock", deadline)
+    gate, fd, temporary = None, None, None
+    try:
+        if token_target(config, runtime, key_file) != (target, host_id):
+            fail("config_changed")
+        if host_id is not None:
+            gate = lock_file(os.path.join(runtime, "delivery.lock"), deadline)
+        directory = os.path.dirname(target)
+        no_links(directory)
+        if os.name == "nt":
+            native.makedirs(directory)
+            if token_identity(target) != before:
+                fail("token_changed")
+            if before is None:
+                native.create_file(target, data)
+            else:
+                native.replace_metadata(target, before, data)
+            return {"result": "token_updated" if before is not None else "token_configured", "key_file": target}
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        no_links(directory)
+        fd, temporary = tempfile.mkstemp(prefix=".bark-device-token-", dir=directory)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb", closefd=False) as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(fd)
+        if token_identity(target) != before:
+            fail("token_changed")
+        os.replace(temporary, target)
+        try:
+            directory_fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            # Replacement already happened; do not claim the old Token is intact.
+            fail("token_save_uncertain")
+        return {"result": "token_updated" if before is not None else "token_configured", "key_file": target}
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if temporary is not None and os.path.lexists(temporary):
+            os.unlink(temporary)
+        if gate is not None:
+            os.close(gate)
+        os.close(lock)
 
 
 def digest(data):
@@ -410,6 +536,8 @@ def _check_state_file(path):
 
 
 def manage(action, config, runtime, codex=DEFAULT_CODEX, python=None, key_file=None, thread_id=None, turn_id=None):
+    if action == "configure-token":
+        return configure_token(config, runtime, key_file)
     python = python or os.path.abspath(sys.executable)
     no_links(config)
     deadline = time.monotonic() + LOCK_BUDGET
@@ -500,11 +628,12 @@ def manage(action, config, runtime, codex=DEFAULT_CODEX, python=None, key_file=N
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("enable", "disable", "status", "test"))
+    parser.add_argument("action", choices=("configure-token", "enable", "disable", "status", "test"),
+                        help="configure-token: 在本机终端隐藏输入并保存 Device Token，不发送通知")
     parser.add_argument("--config", default=os.path.expanduser("~/.codex/config.toml"))
     parser.add_argument("--runtime", default=DEFAULT_RUNTIME)
     parser.add_argument("--codex", default=DEFAULT_CODEX)
-    parser.add_argument("--key-file")
+    parser.add_argument("--key-file", help="私有 Token 文件路径；首次配置必填，已安装时默认使用当前路径")
     parser.add_argument("--thread-id")
     parser.add_argument("--turn-id")
     args = parser.parse_args()

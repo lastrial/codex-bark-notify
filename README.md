@@ -2,6 +2,8 @@
 
 把 Codex 的本轮完成和等待回答事件推送到 Bark。通知标题为执行主机名，正文使用聊天的真实名称。
 
+当前版本：**v0.1.1**。变更内容见 [更新记录](CHANGELOG.md)。
+
 | 事件 | 正文 | 铃声 |
 | --- | --- | --- |
 | 主聊天一轮回复结束 | `<任务名> 已完成` | `calypso` |
@@ -11,10 +13,11 @@
 
 ## 当前状态
 
-- 原 macOS 版本的 48 项自动化测试通过，覆盖发送结果、并发去重、停用、超时和配置保留。加入 Windows 适配后的 macOS 回归仍待实机运行。
+- 当前源码在 macOS 上通过 62 项自动化测试，包含原有完成和提问通知的 48 项回归，以及新增 Token 配置的 14 项测试；17 项 Windows 原生测试因平台不符跳过。
 - Windows 的 15 项隔离测试通过，覆盖文件权限、锁、进程清理、回调转发、管理器和 PowerShell Hook 命令。
 - 已验证本地 Codex 结束回调，以及既有本地 Work 聊天通过工具继续回复时的结束回调。
 - 使用已完成事件手动测试发送器，Bark API 接收成功，手机显示的标题和内容正确。
+- 本机已安装 Skill 更换 Token 后，自动完成通知已送达手机并由用户确认；这不等同于其他执行路径的验收。
 - 提问 Hook 已在隔离 Codex 0.160.0 中验证。真实桌面自动提问推送和 `alarm` / `calypso` 的手机播放仍待验收；新增 Hook 必须先通过 `/hooks` 信任。
 
 详见 [验证记录](docs/validation.md)。
@@ -37,9 +40,30 @@
 
 然后让 Codex 使用 `bark-task-notify` skill 安装和管理，或执行下面的命令。
 
+## 配置或更换 Device Token
+
+已安装通知时，在自己操作的本机终端运行：
+
+```sh
+python3 ~/.codex/skills/bark-task-notify/scripts/manage.py configure-token
+```
+
+按提示隐藏输入两次。只输入 Bark 链接中域名后面的设备 Token，不输入整个 URL。成功后沿用当前私有文件路径，后续完成和提问通知共用新 Token，无需重启。
+
+尚未安装通知时，先指定用于保存 Token 的私有文件路径：
+
+```sh
+python3 ~/.codex/skills/bark-task-notify/scripts/manage.py configure-token \
+  --key-file /absolute/path/to/private-key-file
+```
+
+之后用同一路径执行下方的 `enable --key-file`。Token 文件应放在通知运行目录之外；`configure-token` 本身不会安装、启用或测试推送。输入取消、不一致或无效时保留原值。
+
+Windows 使用 `python` 运行同一命令，文件通过既有 Win32 私有权限流程保存。新命令的 Windows 原生用例已补充，尚待 Windows 实机运行。
+
 ## 启用完成通知
 
-准备一个只含 Bark 设备密钥的 UTF-8 文件，不能带换行。文件必须属于当前用户，POSIX 权限为 `0600`，Windows DACL 仅允许当前用户访问，且不是符号链接或硬链接。密钥不应写入仓库、聊天、命令参数或日志。
+通过上方命令配置 Token，或准备一个只含 Bark 设备密钥的 UTF-8 文件，不能带换行。文件必须属于当前用户，POSIX 权限为 `0600`，Windows DACL 仅允许当前用户访问，且不是符号链接或硬链接。密钥不应写入仓库、聊天、命令参数或日志。
 
 ```sh
 python3 ~/.codex/skills/bark-task-notify/scripts/manage.py enable \

@@ -221,6 +221,37 @@ class WindowsNativeTests(unittest.TestCase):
         self.assertEqual(restored, before)
         self.assertEqual(latest.security, info.security)
 
+    def test_token_configuration_and_rotation_use_private_native_files(self):
+        config = self.file("config.toml", ("notify = " + json.dumps([sys.executable, "-c", "pass"]) + "\n").encode())
+        runtime = os.path.join(self.private, "runtime")
+        key = os.path.join(self.private, "token-secrets", "device-token")
+        with mock.patch.object(manage, "prompt_token", return_value=b"FAKE_FIRST_TOKEN"):
+            self.assertEqual(manage.configure_token(config, runtime, key)["result"], "token_configured")
+        raw, info = native.read_regular(key, 512, True)
+        self.assertEqual(raw, b"FAKE_FIRST_TOKEN")
+        self.assertFalse(os.path.exists(runtime))
+        manage.manage("enable", config, runtime, sys.executable, key_file=key)
+        settings_before = native.read_regular(os.path.join(runtime, "config.json"), 4096, True)[0]
+        with mock.patch.object(manage, "prompt_token", return_value=b"FAKE_SECOND_TOKEN"):
+            self.assertEqual(manage.configure_token(config, runtime)["result"], "token_updated")
+        updated, latest = native.read_regular(key, 512, True)
+        self.assertEqual(updated, b"FAKE_SECOND_TOKEN")
+        self.assertEqual(latest.security, info.security)
+        self.assertEqual(native.read_regular(os.path.join(runtime, "config.json"), 4096, True)[0], settings_before)
+        self.assertTrue(manage.activation_enabled(runtime))
+
+    def test_token_rotation_rejects_a_concurrent_file_change(self):
+        config = self.file("config.toml", b"notify = []\n")
+        key = self.file("device-token", b"FAKE_OLD_TOKEN")
+        runtime = os.path.join(self.private, "runtime")
+        def changed_token():
+            native.replace_metadata(key, manage.token_identity(key), b"FAKE_CONCURRENT_TOKEN")
+            return b"FAKE_NEW_TOKEN"
+        with mock.patch.object(manage, "prompt_token", side_effect=changed_token):
+            with self.assertRaisesRegex(manage.InstallError, "^token_changed$"):
+                manage.configure_token(config, runtime, key)
+        self.assertEqual(native.read_regular(key, 512, True)[0], b"FAKE_CONCURRENT_TOKEN")
+
     def test_generated_powershell_hook_preserves_stdin_and_argv(self):
         runtime = os.path.join(self.private, "runtime '& 中文")
         native.mkdir(runtime)
